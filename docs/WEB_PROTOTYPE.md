@@ -3,7 +3,7 @@
 ## Implemented
 
 - React + TypeScript + Vite application shell.
-- Local image import using a browser object URL; the original file is not overwritten.
+- Local image import from device storage/gallery and live browser camera capture (`getUserMedia`, with native `capture="environment"` fallback on mobile). The original file is not overwritten.
 - OpenCV.js runtime loading.
 - Local browser corner detection using **DocAligner (`lcnet100`)** via self-hosted **ONNX Runtime Web** (`public/models/` and `public/ort/`), with automatic fallback to deterministic OpenCV heuristics (`detectByEdges`, `detectByBackground`, and shadow-polarity filtering).
 - Candidate geometry checks and perspective correction.
@@ -51,4 +51,4 @@ For each case, compare the result with the original: correct page boundary, all 
 
 ## Not implemented yet
 
-Camera capture, enhancement profiles, multi-page documents, PDF export, OCR, persistence and the native Android application remain future milestones. No representative real-device quality benchmark has been completed yet.
+Enhancement profiles, multi-page documents, PDF export, OCR, persistence and the native Android application remain future milestones. No representative real-device quality benchmark has been completed yet.

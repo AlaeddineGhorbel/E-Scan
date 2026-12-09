@@ -10,14 +10,14 @@ This roadmap is milestone-based. Dates and estimates will be set after the techn
 - [ ] Add CI checks.
 
 ## Milestone 1 — Web Technical Proof of Concept (Phase 1 priority)
-- [x] React Web image import (camera permission flow remains pending).
+- [x] React Web image import and camera capture (`getUserMedia` + native mobile camera fallback).
 - [x] OpenCV.js perspective-correction proof of concept on Web.
 - [ ] Shadow-robust boundary detection (illumination normalization + local ONNX segmentation evaluation).
 - [ ] Self-hosted OpenCV.js WASM build + Web Worker offloading.
 - [ ] Confirm PDF generation options.
 
 ## Milestone 2 — First Web Scanning Workflow
-- [ ] Capture/import page (camera fallback + gallery).
+- [x] Capture/import page (camera + local file/gallery).
 - [x] Initial automatic boundary-detection heuristic on Web (shadow & full-frame hardening in progress).
 - [x] Manual corner adjustment.
 - [x] Initial Web perspective correction (quality validation pending).

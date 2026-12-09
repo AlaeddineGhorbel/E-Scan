@@ -189,6 +189,10 @@ function warpToCanvas(cv: OpenCV, source: OpenCV, corners: Point[], canvas: HTML
 export default function App() {
   const imageRef = useRef<HTMLImageElement>(null);
   const outputRef = useRef<HTMLCanvasElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const cameraWantedRef = useRef(false);
+  const nativeCameraInputRef = useRef<HTMLInputElement>(null);
   const feedbackRef = useRef<HTMLParagraphElement>(null);
   const overlayRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<number | null>(null);
@@ -199,8 +203,11 @@ export default function App() {
   const [corners, setCorners] = useState<Point[] | null>(null);
   const [opencvReady, setOpencvReady] = useState(false);
   const [opencvError, setOpencvError] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [facingMode, setFacingMode] = useState<"environment" | "user">("environment");
+  const [cameraError, setCameraError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("Importez une photo pour commencer.");
+  const [message, setMessage] = useState("Importez une photo ou utilisez la caméra pour commencer.");
   const [hasResult, setHasResult] = useState(false);
 
   useEffect(() => {
@@ -240,12 +247,112 @@ export default function App() {
     return () => { if (sourceUrl) URL.revokeObjectURL(sourceUrl); };
   }, [sourceUrl]);
 
+  useEffect(() => {
+    if (cameraOpen && streamRef.current && videoRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+      void videoRef.current.play().catch(() => {});
+    }
+  }, [cameraOpen]);
+
+  useEffect(() => {
+    return () => {
+      cameraWantedRef.current = false;
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    };
+  }, []);
+
+  function stopCameraStream() {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  }
+
+  function closeCamera() {
+    cameraWantedRef.current = false;
+    stopCameraStream();
+    setCameraOpen(false);
+    setCameraError("");
+  }
+
+  async function startCamera(mode: "environment" | "user" = facingMode) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      nativeCameraInputRef.current?.click();
+      return;
+    }
+    cameraWantedRef.current = true;
+    stopCameraStream();
+    setCameraError("");
+    setCameraOpen(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: mode },
+          width: { ideal: 2560 },
+          height: { ideal: 1920 }
+        },
+        audio: false
+      });
+      if (!cameraWantedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+    } catch (error) {
+      if (!cameraWantedRef.current) return;
+      stopCameraStream();
+      const detail = error instanceof Error ? error.name : "";
+      if (detail === "NotAllowedError" || detail === "PermissionDeniedError") {
+        setCameraError("Accès caméra refusé par le navigateur. Autorisez la caméra ou utilisez « Appareil photo natif ».");
+      } else {
+        setCameraError("Caméra navigateur indisponible sur cet appareil. Utilisez « Appareil photo natif » ou importez une image.");
+      }
+    }
+  }
+
+  function switchCamera() {
+    const nextMode = facingMode === "environment" ? "user" : "environment";
+    setFacingMode(nextMode);
+    void startCamera(nextMode);
+  }
+
+  function captureCameraPhoto() {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      setCameraError("Le flux vidéo n’est pas encore prêt.");
+      return;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        setCameraError("Impossible de capturer la photo.");
+        return;
+      }
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      const file = new File([blob], `camera-${stamp}.jpg`, { type: "image/jpeg" });
+      closeCamera();
+      importImage(file);
+    }, "image/jpeg", 0.95);
+  }
+
   function resetImage() {
+    closeCamera();
     setSourceUrl("");
     setFileName("");
     setCorners(null);
     setHasResult(false);
-    setMessage("Importez une photo pour commencer.");
+    setMessage("Importez une photo ou utilisez la caméra pour commencer.");
   }
 
   function importImage(file?: File) {
@@ -254,6 +361,7 @@ export default function App() {
       setMessage("Choisissez un fichier image pris en charge par le navigateur.");
       return;
     }
+    closeCamera();
     setSourceUrl(URL.createObjectURL(file));
     setFileName(file.name);
     setCorners(null);
@@ -394,15 +502,71 @@ export default function App() {
       </section>
       <section className="workspace">
         <div className="workspace-head">
-          <div><span className="step">01</span><h2>Importer un document</h2></div>
+          <div><span className="step">01</span><h2>Importer ou capturer un document</h2></div>
           <span className="privacy"><span>⌑</span> Image traitée dans le navigateur</span>
         </div>
-        <label className="upload-zone">
-          <input type="file" accept="image/*" onChange={(event) => importImage(event.target.files?.[0])} />
-          <span className="upload-icon">＋</span>
-          <strong>{sourceUrl ? "Choisir une autre image" : "Sélectionner une image"}</strong>
-          <span>JPG, PNG et formats image compatibles · depuis votre appareil</span>
-        </label>
+        <div className="source-grid">
+          <label className="upload-zone">
+            <input
+              type="file"
+              accept="image/*"
+              onChange={(event) => {
+                importImage(event.target.files?.[0]);
+                event.currentTarget.value = "";
+              }}
+            />
+            <span className="upload-icon">＋</span>
+            <strong>{sourceUrl ? "Choisir une autre image" : "Choisir depuis l’appareil"}</strong>
+            <span>Stockage local / galerie (JPG, PNG…)</span>
+          </label>
+          <button
+            type="button"
+            className="upload-zone camera-trigger"
+            onClick={() => void startCamera()}
+          >
+            <span className="upload-icon">⌖</span>
+            <strong>Prendre une photo</strong>
+            <span>Caméra du téléphone ou webcam en direct</span>
+          </button>
+        </div>
+        <input
+          ref={nativeCameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          style={{ display: "none" }}
+          onChange={(event) => {
+            importImage(event.target.files?.[0]);
+            event.currentTarget.value = "";
+          }}
+        />
+        {cameraOpen && (
+          <div className="camera-panel">
+            <div className="preview-heading">
+              <span>CAMÉRA EN DIRECT</span>
+              <small>Cadrez la feuille entière dans le viseur</small>
+            </div>
+            <div className="camera-stage">
+              <video ref={videoRef} autoPlay playsInline muted />
+              <div className="camera-guide" aria-hidden="true" />
+            </div>
+            {cameraError && <p className="feedback camera-error" role="alert">{cameraError}</p>}
+            <div className="actions">
+              <button type="button" className="primary-button" onClick={captureCameraPhoto} disabled={Boolean(cameraError)}>
+                Capturer la photo
+              </button>
+              <button type="button" className="secondary-button" onClick={switchCamera}>
+                Changer de caméra
+              </button>
+              <button type="button" className="secondary-button" onClick={() => nativeCameraInputRef.current?.click()}>
+                Appareil photo natif
+              </button>
+              <button type="button" className="secondary-button" onClick={closeCamera}>
+                Fermer
+              </button>
+            </div>
+          </div>
+        )}
         {sourceUrl && <>
           <div className="file-line"><span className="file-symbol">▧</span><span>{fileName}</span><button onClick={resetImage}>Retirer</button></div>
           <div className="compare-grid">
