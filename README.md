@@ -7,8 +7,8 @@
 - **Platforms:** Android and Web.
 - **Audience:** International; all document types.
 - **Core principle:** Preserve the original image and never silently invent or alter document content.
-- **Processing:** Classical image-processing algorithms only. No generative AI or AI API.
-- **Core technology direction:** OpenCV and deterministic image-processing algorithms.
+- **Processing:** 100% local-first processing. No generative AI or cloud AI API. Deterministic OpenCV image-processing algorithms, optionally paired with lightweight on-device segmentation models (e.g. ONNX / ML Kit Document Scanner) strictly for robust document boundary detection in shadows and clutter.
+- **Core technology direction:** Separated apps — **Web first** (React + TypeScript + Vite + OpenCV.js/WASM, with optional local ONNX segmentation) and **Android native** (Kotlin + Jetpack Compose + CameraX + ML Kit / OpenCV C++).
 - **OCR:** A conventional OCR engine such as Tesseract, subject to language and quality benchmarking.
 - **Business model:** Free tier with moderate advertising plus optional Premium.
 - **Privacy direction:** Local-first processing. Any future cloud storage or synchronization must be explicitly optional.
@@ -50,4 +50,4 @@ The current OpenCV.js runtime is loaded from the official OpenCV documentation C
 - [Development roadmap](docs/ROADMAP.md)
 - [Web prototype](docs/WEB_PROTOTYPE.md)
 
-The Web implementation is an early technical proof of concept, not a production-ready scanner. Android, manual corner adjustment, multi-page documents, PDF export and OCR remain future milestones.
+The Web implementation is an early technical proof of concept, not a production-ready scanner. Native Android (Kotlin/Compose), lightweight local ONNX boundary segmentation, manual corner adjustment refinements, multi-page documents, PDF export and OCR remain upcoming milestones.

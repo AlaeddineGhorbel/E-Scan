@@ -19,8 +19,9 @@ function readFullResolution(cv: OpenCV, image: HTMLImageElement): OpenCV {
   return cv.imread(canvas);
 }
 
-/** Atténue les ombres et l'éclairage irrégulier sans modifier les couleurs du document.
- * Estime l'éclairage avec un flou large, puis normalise uniquement la luminance Lab.
+/** Atténue les ombres et l'éclairage irrégulier sans modifier les teintes du document.
+ * Estime le fond papier local par fermeture morphologique (ignore le texte fin)
+ * sur une copie réduite, puis normalise uniquement la luminance Lab.
  */
 function correctUnevenLighting(cv: OpenCV, input: OpenCV): OpenCV {
   const lab = new cv.Mat();
@@ -28,10 +29,14 @@ function correctUnevenLighting(cv: OpenCV, input: OpenCV): OpenCV {
   const illumination = new cv.Mat();
   const normalized = new cv.Mat();
   const merged = new cv.Mat();
+  const correctedChannels = new cv.MatVector();
   let l: OpenCV | undefined;
   let a: OpenCV | undefined;
   let b: OpenCV | undefined;
-  const correctedChannels = new cv.MatVector();
+  let smallL: OpenCV | undefined;
+  let closedL: OpenCV | undefined;
+  let blurredBg: OpenCV | undefined;
+  let kernel: OpenCV | undefined;
   try {
     // OpenCV.js expose RGB2Lab / Lab2RGB (pas RGBA2Lab / Lab2RGBA).
     // On retire puis rétablit explicitement le canal alpha.
@@ -47,20 +52,56 @@ function correctUnevenLighting(cv: OpenCV, input: OpenCV): OpenCV {
     a = channels.get(1);
     b = channels.get(2);
 
-    // Estimation à grande échelle : le flou doit suivre les ombres diffuses,
-    // sans suivre les caractères et les petits détails du document.
-    const sigma = Math.max(18, Math.min(input.cols, input.rows) / 12);
-    cv.GaussianBlur(l, illumination, new cv.Size(0, 0), sigma);
-    const meanLight = cv.mean(illumination)[0];
+    // Estime le fond papier à résolution réduite pour rester rapide sur mobile.
+    const bgScale = Math.min(1, 420 / Math.max(l.cols, l.rows));
+    const sw = Math.max(16, Math.round(l.cols * bgScale));
+    const sh = Math.max(16, Math.round(l.rows * bgScale));
+    smallL = new cv.Mat();
+    cv.resize(l, smallL, new cv.Size(sw, sh), 0, 0, cv.INTER_AREA);
+
+    const rawK = Math.max(15, Math.min(45, Math.round(Math.min(sw, sh) * 0.065)));
+    const kSize = rawK % 2 === 0 ? rawK + 1 : rawK;
+    kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(kSize, kSize));
+    closedL = new cv.Mat();
+    blurredBg = new cv.Mat();
+    cv.morphologyEx(smallL, closedL, cv.MORPH_CLOSE, kernel);
+    cv.GaussianBlur(closedL, blurredBg, new cv.Size(0, 0), Math.max(4, kSize * 0.35));
+
+    // Cible de blanc papier basée sur le 85e percentile du fond estimé (sans trier).
+    const hist = new Uint32Array(256);
+    const bgSmallData = blurredBg.data as Uint8Array;
+    for (let i = 0; i < bgSmallData.length; i += 1) {
+      hist[bgSmallData[i]] += 1;
+    }
+    const targetRank = Math.floor(bgSmallData.length * 0.85);
+    let acc = 0;
+    let p85 = 215;
+    for (let v = 0; v < 256; v += 1) {
+      acc += hist[v];
+      if (acc >= targetRank) {
+        p85 = v;
+        break;
+      }
+    }
+    const targetPaper = Math.min(242, Math.max(212, p85 + 12));
+
+    cv.resize(blurredBg, illumination, new cv.Size(l.cols, l.rows), 0, 0, cv.INTER_LINEAR);
+
     const sourcePixels = l.data as Uint8Array;
     const lightPixels = illumination.data as Uint8Array;
     normalized.create(l.rows, l.cols, cv.CV_8UC1);
     const outputPixels = normalized.data as Uint8Array;
     for (let i = 0; i < sourcePixels.length; i += 1) {
-      // Limiter le gain évite de brûler les zones sombres ou de créer des
-      // artefacts lorsque l'estimation locale est presque noire.
-      const gain = Math.max(0.78, Math.min(1.38, (meanLight + 1) / (lightPixels[i] + 1)));
-      outputPixels[i] = Math.max(0, Math.min(255, Math.round(sourcePixels[i] * gain)));
+      const srcL = sourcePixels[i];
+      const bg = Math.max(28, lightPixels[i]);
+      // Limiter le gain évite d'amplifier le bruit dans les zones très sombres.
+      const rawGain = Math.min(2.15, Math.max(0.92, targetPaper / bg));
+      // Protège les traits d'encre sombres pour éviter de les délaver dans l'ombre.
+      const inkThreshold = bg * 0.72;
+      const gain = srcL < inkThreshold && rawGain > 1
+        ? 1 + (rawGain - 1) * Math.max(0.35, srcL / Math.max(1, inkThreshold))
+        : rawGain;
+      outputPixels[i] = Math.max(0, Math.min(255, Math.round(srcL * gain)));
     }
 
     correctedChannels.push_back(normalized);
@@ -86,7 +127,9 @@ function correctUnevenLighting(cv: OpenCV, input: OpenCV): OpenCV {
     illumination.delete();
     normalized.delete();
     merged.delete();
-    [l, a, b].forEach((mat) => { if (mat) { try { mat.delete(); } catch { /* déjà libéré */ } } });
+    [l, a, b, smallL, closedL, blurredBg, kernel].forEach((mat) => {
+      if (mat) { try { mat.delete(); } catch { /* déjà libéré */ } }
+    });
   }
 }
 

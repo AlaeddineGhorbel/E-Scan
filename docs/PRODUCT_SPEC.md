@@ -18,20 +18,26 @@ The product is intended for an international audience. The interface and OCR lan
 
 ## 3. Platforms
 
-### Android
-- Camera capture with focus and exposure controls where supported
-- Gallery import
-- On-device processing
-- Local document library
-- PDF and image export
-- Optional account and cloud synchronization
+### Platforms & Priority
+- **Separated applications:** Web and Android are built as separate native-to-platform applications (no shared UI framework across Web and Android).
+- **Phase 1 priority — Web:** Responsive desktop and mobile browser application first.
+- **Phase 2 — Android (only):** Dedicated native Android application.
 
-### Web
-- Responsive desktop and mobile browser interface
+### Web (Phase 1 priority)
+- Responsive desktop and mobile browser interface (React + TypeScript)
 - Camera capture where browser permissions and device support allow it
 - Image and PDF import
-- Local browser processing where technically feasible
+- Local browser processing (WebAssembly / OpenCV.js and optional lightweight local ONNX segmentation)
 - Download and sharing workflows
+- Optional account and cloud synchronization
+
+### Android (Phase 2 — Android only)
+- Native Android UI (Kotlin + Jetpack Compose)
+- Camera capture via CameraX with focus, flash and exposure controls where supported
+- Gallery import
+- On-device processing (ML Kit Document Scanner / OpenCV C++)
+- Local document library
+- PDF and image export
 - Optional account and cloud synchronization
 
 The Web experience must clearly communicate browser camera limitations and provide image upload as a fallback.
@@ -133,7 +139,7 @@ Do not claim superiority over competing products until results are reproducible 
 
 ## 8. Out of scope for the initial release
 
-- Generative AI or cloud AI processing.
+- Generative AI or cloud AI processing (on-device deterministic segmentation models strictly for page-boundary detection are permitted as long as they run 100% locally and never alter document content).
 - Automatic rewriting or correction of scanned content.
 - Mandatory account creation.
 - Automatic cloud upload of scans.

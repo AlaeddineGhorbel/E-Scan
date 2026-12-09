@@ -21,12 +21,22 @@ export function orderCorners(points: Point[]): Point[] {
   return [...ordered.slice(start), ...ordered.slice(0, start)];
 }
 
+function quadArea(q: Point[]): number {
+  let sum = 0;
+  for (let i = 0; i < 4; i += 1) {
+    const a = q[i];
+    const b = q[(i + 1) % 4];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(sum) / 2;
+}
+
 function plausibleQuad(points: Point[], width: number, height: number): boolean {
   const sides = points.map((point, index) => {
     const next = points[(index + 1) % 4];
     return Math.hypot(next.x - point.x, next.y - point.y);
   });
-  if (Math.min(...sides) < Math.min(width, height) * 0.10) return false;
+  if (Math.min(...sides) < Math.min(width, height) * 0.12) return false;
 
   // Écarte les quadrilatères dégénérés (fragments, reflets et objets fins).
   for (let i = 0; i < 4; i += 1) {
@@ -40,20 +50,15 @@ function plausibleQuad(points: Point[], width: number, height: number): boolean 
     const cosine = (ax * bx + ay * by) /
       (Math.hypot(ax, ay) * Math.hypot(bx, by));
     const angle = Math.acos(Math.max(-1, Math.min(1, cosine))) * 180 / Math.PI;
-    if (!Number.isFinite(angle) || angle < 18 || angle > 162) return false;
+    if (!Number.isFinite(angle) || angle < 22 || angle > 158) return false;
   }
-  const areaRatio = quadArea(points) / (width * height);
-  return areaRatio >= 0.06 && areaRatio <= 0.985;
-}
 
-function quadArea(q: Point[]): number {
-  let sum = 0;
-  for (let i = 0; i < 4; i += 1) {
-    const a = q[i];
-    const b = q[(i + 1) % 4];
-    sum += a.x * b.y - b.x * a.y;
-  }
-  return Math.abs(sum) / 2;
+  const ratio = Math.max((sides[0] + sides[2]) / 2, (sides[1] + sides[3]) / 2) /
+                Math.max(1, Math.min((sides[0] + sides[2]) / 2, (sides[1] + sides[3]) / 2));
+  if (ratio > 3.2) return false;
+
+  const areaRatio = quadArea(points) / (width * height);
+  return areaRatio >= 0.08 && areaRatio <= 0.985;
 }
 
 function odd(value: number): number {
@@ -61,14 +66,198 @@ function odd(value: number): number {
   return rounded % 2 === 0 ? rounded + 1 : rounded;
 }
 
+function quantile75(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = Uint8Array.from(values).sort();
+  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.75))];
+}
+
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = Uint8Array.from(values).sort();
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
 /**
- * Stratégie 1 : bords nets (Canny / seuil adaptatif) — précise quand le papier
- * contraste bien avec son support.
+ * Convertit `source` (RGBA) en image Lab (3 canaux Uint8).
  */
-function detectByEdges(cv: OpenCV, source: OpenCV): Point[] | null {
+function toLab(cv: OpenCV, source: OpenCV): OpenCV {
+  const rgb = new cv.Mat();
+  const blur = new cv.Mat();
+  const lab = new cv.Mat();
+  try {
+    cv.cvtColor(source, rgb, cv.COLOR_RGBA2RGB);
+    cv.GaussianBlur(rgb, blur, new cv.Size(5, 5), 0);
+    cv.cvtColor(blur, lab, cv.COLOR_RGB2Lab);
+    return lab;
+  } catch (error) {
+    lab.delete();
+    throw error;
+  } finally {
+    rgb.delete();
+    blur.delete();
+  }
+}
+
+/**
+ * Vérifie si un quadrilatère candidat correspond en réalité à une ombre portée
+ * sur une feuille claire (intérieur sensiblement plus sombre que l'extérieur sur
+ * les bords visibles, sans changement net de chrominance).
+ */
+function isShadowCandidate(lab: OpenCV, ordered: Point[]): boolean {
+  const w = lab.cols;
+  const h = lab.rows;
+  const data = lab.data as Uint8Array;
+  const center = ordered.reduce(
+    (sum, point) => ({ x: sum.x + point.x / 4, y: sum.y + point.y / 4 }),
+    { x: 0, y: 0 }
+  );
+  const offset = Math.max(6, Math.round(0.018 * Math.min(w, h)));
+  const borderMargin = Math.max(4, Math.round(0.012 * Math.min(w, h)));
+
+  const insideL: number[] = [];
+  const outsideL: number[] = [];
+  const insideA: number[] = [];
+  const outsideA: number[] = [];
+  const insideB: number[] = [];
+  const outsideB: number[] = [];
+  let darkerSides = 0;
+  let visibleSides = 0;
+
+  for (let side = 0; side < 4; side += 1) {
+    const p1 = ordered[side];
+    const p2 = ordered[(side + 1) % 4];
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 12) continue;
+
+    // Normale pointant vers l'extérieur du quadrilatère.
+    let nx = dy / len;
+    let ny = -dx / len;
+    const midX = (p1.x + p2.x) / 2;
+    const midY = (p1.y + p2.y) / 2;
+    if (nx * (midX - center.x) + ny * (midY - center.y) < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+
+    const sideInL: number[] = [];
+    const sideOutL: number[] = [];
+    const steps = 11;
+    for (let s = 1; s < steps; s += 1) {
+      const t = s / steps;
+      const bx = p1.x + dx * t;
+      const by = p1.y + dy * t;
+      const ix = Math.round(bx - nx * offset);
+      const iy = Math.round(by - ny * offset);
+      const ox = Math.round(bx + nx * offset);
+      const oy = Math.round(by + ny * offset);
+      if (ix < 0 || ix >= w || iy < 0 || iy >= h) continue;
+      if (ox < borderMargin || ox >= w - borderMargin || oy < borderMargin || oy >= h - borderMargin) continue;
+
+      const ip = (iy * w + ix) * 3;
+      const op = (oy * w + ox) * 3;
+      sideInL.push(data[ip]);
+      sideOutL.push(data[op]);
+      insideL.push(data[ip]);
+      outsideL.push(data[op]);
+      insideA.push(data[ip + 1]);
+      outsideA.push(data[op + 1]);
+      insideB.push(data[ip + 2]);
+      outsideB.push(data[op + 2]);
+    }
+
+    if (sideInL.length >= 4) {
+      visibleSides += 1;
+      // Le 75e percentile ignore les traits de texte noir pour mesurer le papier.
+      if (quantile75(sideInL) + 10 < quantile75(sideOutL)) {
+        darkerSides += 1;
+      }
+    }
+  }
+
+  if (visibleSides === 0 || insideL.length < 8) return false;
+  const inPaperL = quantile75(insideL);
+  const outPaperL = quantile75(outsideL);
+  const chromaDiff = Math.hypot(
+    median(insideA) - median(outsideA),
+    median(insideB) - median(outsideB)
+  );
+
+  // Une ombre portée est plus sombre à l'intérieur qu'à l'extérieur sur une
+  // surface claire similaire (faible écart chromatique).
+  if (outPaperL > 130 && inPaperL + 12 < outPaperL && chromaDiff < 18 && darkerSides >= Math.ceil(visibleSides / 2)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Calcule un score géométrique + contraste papier pour départager les candidats.
+ */
+function scoreQuad(lab: OpenCV, ordered: Point[]): number {
+  const w = lab.cols;
+  const h = lab.rows;
+  const fill = quadArea(ordered) / (w * h);
+  const sides = ordered.map((point, index) => {
+    const next = ordered[(index + 1) % 4];
+    return Math.hypot(next.x - point.x, next.y - point.y);
+  });
+  const balance =
+    (Math.min(sides[0], sides[2]) / Math.max(sides[0], sides[2])) *
+    (Math.min(sides[1], sides[3]) / Math.max(sides[1], sides[3]));
+
+  // Évite seulement le cadre exact 0..w / 0..h de l'image entière lorsque tous
+  // les bords collent littéralement aux limites de la photo.
+  const xs = ordered.map((point) => point.x);
+  const ys = ordered.map((point) => point.y);
+  const touchingEdges =
+    (Math.min(...xs) <= 2 ? 1 : 0) +
+    (Math.min(...ys) <= 2 ? 1 : 0) +
+    (Math.max(...xs) >= w - 3 ? 1 : 0) +
+    (Math.max(...ys) >= h - 3 ? 1 : 0);
+  if (touchingEdges === 4 && fill > 0.965) return 0;
+  const edgePenalty = touchingEdges >= 3 ? 0.85 : 1;
+
+  // Bonus modéré lorsque le contour sépare un document plus clair d'un fond
+  // plus sombre (typique d'une feuille sur bureau/table).
+  const data = lab.data as Uint8Array;
+  const borderSampleL: number[] = [];
+  const centerSampleL: number[] = [];
+  const minX = Math.max(0, Math.min(...xs));
+  const maxX = Math.min(w - 1, Math.max(...xs));
+  const minY = Math.max(0, Math.min(...ys));
+  const maxY = Math.min(h - 1, Math.max(...ys));
+  for (let y = Math.round(minY + (maxY - minY) * 0.2); y <= Math.round(minY + (maxY - minY) * 0.8); y += Math.max(4, Math.round(h / 40))) {
+    for (let x = Math.round(minX + (maxX - minX) * 0.2); x <= Math.round(minX + (maxX - minX) * 0.8); x += Math.max(4, Math.round(w / 40))) {
+      centerSampleL.push(data[(y * w + x) * 3]);
+    }
+  }
+  const strip = Math.max(2, Math.round(0.015 * Math.min(w, h)));
+  for (let y = 0; y < h; y += 3) {
+    for (let x = 0; x < w; x += 3) {
+      if (x < strip || x >= w - strip || y < strip || y >= h - strip) {
+        borderSampleL.push(data[(y * w + x) * 3]);
+      }
+    }
+  }
+  const contrastBonus =
+    quantile75(centerSampleL) > median(borderSampleL) + 12 ? 1.15 : 1;
+
+  return Math.sqrt(fill) * (0.6 + 0.4 * balance) * edgePenalty * contrastBonus;
+}
+
+/**
+ * Stratégie 1 : bords nets (Canny avec fermeture préalable du texte pour
+ * préserver le contour externe de la feuille, et seuillage adaptatif).
+ */
+function detectByEdges(cv: OpenCV, source: OpenCV, lab: OpenCV): Point[] | null {
   let gray: OpenCV | undefined;
   let blurred: OpenCV | undefined;
-  let kernel: OpenCV | undefined;
+  let textSuppressed: OpenCV | undefined;
+  let smallKernel: OpenCV | undefined;
+  let textKernel: OpenCV | undefined;
   let bestCorners: Point[] | null = null;
   let bestScore = 0;
   const temporary: OpenCV[] = [];
@@ -76,15 +265,22 @@ function detectByEdges(cv: OpenCV, source: OpenCV): Point[] | null {
   try {
     gray = new cv.Mat();
     blurred = new cv.Mat();
-    kernel = cv.Mat.ones(3, 3, cv.CV_8U);
+    textSuppressed = new cv.Mat();
+    smallKernel = cv.Mat.ones(3, 3, cv.CV_8U);
+    const closeSize = odd(Math.min(source.cols, source.rows) * 0.012);
+    textKernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(closeSize, closeSize));
+
     cv.cvtColor(source, gray, cv.COLOR_RGBA2GRAY);
     cv.GaussianBlur(gray, blurred, new cv.Size(5, 5), 0);
+    // Efface les lignes de texte/tampons à l'intérieur de la feuille tout en
+    // conservant le bord net entre la feuille claire et son support.
+    cv.morphologyEx(blurred, textSuppressed, cv.MORPH_CLOSE, textKernel);
 
     const strategies: Array<(output: OpenCV) => void> = [
-      (output) => cv.Canny(blurred, output, 40, 120),
-      (output) => cv.Canny(blurred, output, 70, 180),
+      (output) => cv.Canny(textSuppressed, output, 45, 130),
+      (output) => cv.Canny(textSuppressed, output, 75, 190),
+      (output) => cv.Canny(blurred, output, 45, 135),
       (output) => {
-        // OpenCV exige un bloc impair supérieur à 1 et inférieur aux dimensions.
         const limit = Math.max(3, Math.min(31, Math.min(source.cols, source.rows) - (Math.min(source.cols, source.rows) % 2 === 0 ? 1 : 0)));
         const blockSize = Math.max(3, limit % 2 === 0 ? limit - 1 : limit);
         cv.adaptiveThreshold(
@@ -102,7 +298,7 @@ function detectByEdges(cv: OpenCV, source: OpenCV): Point[] | null {
       temporary.push(mask, closed, contours, hierarchy);
 
       makeMask(mask);
-      cv.morphologyEx(mask, closed, cv.MORPH_CLOSE, kernel);
+      cv.morphologyEx(mask, closed, cv.MORPH_CLOSE, smallKernel);
       cv.findContours(closed, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
 
       for (let i = 0; i < contours.size(); i += 1) {
@@ -111,7 +307,7 @@ function detectByEdges(cv: OpenCV, source: OpenCV): Point[] | null {
         try {
           const area = Math.abs(cv.contourArea(contour));
           const imageArea = source.cols * source.rows;
-          if (area < imageArea * 0.07 || area > imageArea * 0.90) continue;
+          if (area < imageArea * 0.08 || area > imageArea * 0.985) continue;
 
           const perimeter = cv.arcLength(contour, true);
           cv.approxPolyDP(contour, approx, 0.018 * perimeter, true);
@@ -124,27 +320,9 @@ function detectByEdges(cv: OpenCV, source: OpenCV): Point[] | null {
           const ordered = orderCorners(points);
           const unique = new Set(ordered.map((point) => `${point.x},${point.y}`));
           if (unique.size !== 4 || !plausibleQuad(ordered, source.cols, source.rows)) continue;
+          if (isShadowCandidate(lab, ordered)) continue;
 
-          // Favorise une grande feuille bien formée sans laisser un contour
-          // presque plein écran gagner automatiquement.
-          const fill = quadArea(ordered) / imageArea;
-          const xs = ordered.map((point) => point.x);
-          const ys = ordered.map((point) => point.y);
-          const margin = Math.min(...xs, ...ys, source.cols - 1 - Math.max(...xs), source.rows - 1 - Math.max(...ys));
-          // Une page qui touche les quatre bords est probablement le cadre photo,
-          // pas un document détecté avec certitude.
-          if (margin < Math.min(source.cols, source.rows) * 0.008) continue;
-          const top = Math.hypot(ordered[1].x - ordered[0].x, ordered[1].y - ordered[0].y);
-          const right = Math.hypot(ordered[2].x - ordered[1].x, ordered[2].y - ordered[1].y);
-          const bottom = Math.hypot(ordered[3].x - ordered[2].x, ordered[3].y - ordered[2].y);
-          const left = Math.hypot(ordered[0].x - ordered[3].x, ordered[0].y - ordered[3].y);
-          const ratio = Math.max((top + bottom) / 2, (left + right) / 2) /
-                        Math.max(1, Math.min((top + bottom) / 2, (left + right) / 2));
-          if (ratio > 3.2) continue;
-          const balance = Math.min(top, bottom) / Math.max(top, bottom) *
-                          Math.min(left, right) / Math.max(left, right);
-          const sizeScore = Math.min(fill, 0.78);
-          const score = sizeScore * (0.65 + 0.35 * balance) * Math.min(1, margin / (Math.min(source.cols, source.rows) * 0.06));
+          const score = scoreQuad(lab, ordered);
           if (score > bestScore) {
             bestScore = score;
             bestCorners = ordered;
@@ -158,48 +336,50 @@ function detectByEdges(cv: OpenCV, source: OpenCV): Point[] | null {
     return bestCorners;
   } finally {
     temporary.forEach((mat) => { try { mat.delete(); } catch { /* déjà libéré */ } });
-    [gray, blurred, kernel].forEach((mat) => { if (mat) { try { mat.delete(); } catch { /* déjà libéré */ } } });
+    [gray, blurred, textSuppressed, smallKernel, textKernel].forEach((mat) => {
+      if (mat) { try { mat.delete(); } catch { /* déjà libéré */ } }
+    });
   }
 }
 
 /**
- * Stratégie 2 : le fond est supposé visible sur le pourtour de la photo.
- * On mesure l'écart de couleur de chaque pixel avec la couleur médiane de la
- * bordure, puis on retient l'enveloppe du papier. Fonctionne même quand le
- * contraste de luminosité est faible (papier clair sur table grise).
+ * Stratégie 2 : sépare la feuille du fond via la couleur Lab de la bordure
+ * (uniquement si la bordure ressemble réellement à un fond distinct et non à
+ * du papier plein cadre), avec filtrage strict des ombres portées.
  */
-function detectByBackground(cv: OpenCV, source: OpenCV): Point[] | null {
+function detectByBackground(cv: OpenCV, lab: OpenCV): Point[] | null {
   const owned: OpenCV[] = [];
   const keep = <T,>(mat: T): T => { owned.push(mat); return mat; };
   try {
-    const rgb = keep(new cv.Mat());
-    const blur = keep(new cv.Mat());
-    const lab = keep(new cv.Mat());
-    cv.cvtColor(source, rgb, cv.COLOR_RGBA2RGB);
-    cv.GaussianBlur(rgb, blur, new cv.Size(5, 5), 0);
-    cv.cvtColor(blur, lab, cv.COLOR_RGB2Lab);
-
     const w = lab.cols;
     const h = lab.rows;
     const data = lab.data as Uint8Array;
-    const strip = Math.max(3, Math.round(0.02 * Math.min(w, h)));
+    const strip = Math.max(3, Math.round(0.018 * Math.min(w, h)));
     const samples: number[][] = [[], [], []];
-    const take = (x: number, y: number) => {
-      const index = (y * w + x) * 3;
-      samples[0].push(data[index]);
-      samples[1].push(data[index + 1]);
-      samples[2].push(data[index + 2]);
-    };
+    const centerL: number[] = [];
+
     for (let y = 0; y < h; y += 1) {
       const edgeRow = y < strip || y >= h - strip;
+      const inCenterY = y > h * 0.25 && y < h * 0.75;
       for (let x = 0; x < w; x += 1) {
-        if (edgeRow || x < strip || x >= w - strip) take(x, y);
+        const index = (y * w + x) * 3;
+        if (edgeRow || x < strip || x >= w - strip) {
+          samples[0].push(data[index]);
+          samples[1].push(data[index + 1]);
+          samples[2].push(data[index + 2]);
+        } else if (inCenterY && x > w * 0.25 && x < w * 0.75 && (x + y) % 4 === 0) {
+          centerL.push(data[index]);
+        }
       }
     }
-    const background = samples.map((values) => {
-      const sorted = Uint8Array.from(values).sort();
-      return sorted[Math.floor(sorted.length / 2)];
-    });
+
+    const background = samples.map((values) => median(values));
+    // Si la bordure est déjà aussi claire que le papier central (document plein
+    // cadre), la soustraction de fond risque d'isoler une ombre sur la feuille.
+    const borderIsLightPaper = background[0] > 165 && background[0] >= quantile75(centerL) - 14;
+    if (borderIsLightPaper) {
+      return null;
+    }
 
     const distance = keep(new cv.Mat(h, w, cv.CV_8UC1));
     const out = distance.data as Uint8Array;
@@ -223,9 +403,6 @@ function detectByBackground(cv: OpenCV, source: OpenCV): Point[] | null {
     const hierarchy = keep(new cv.Mat());
     cv.findContours(cleaned, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
 
-    // Important : ne plus réunir tous les objets détectés dans une seule
-    // enveloppe convexe. Cette ancienne opération pouvait relier la feuille
-    // à une ombre, un autre objet ou au bord de la table.
     let best: Point[] | null = null;
     let bestScore = 0;
     for (let i = 0; i < contours.size(); i += 1) {
@@ -233,7 +410,7 @@ function detectByBackground(cv: OpenCV, source: OpenCV): Point[] | null {
       const hull = new cv.Mat();
       try {
         const contourArea = Math.abs(cv.contourArea(contour));
-        if (contourArea < 0.035 * w * h || contourArea > 0.985 * w * h) continue;
+        if (contourArea < 0.05 * w * h || contourArea > 0.985 * w * h) continue;
         cv.convexHull(contour, hull, false, true);
         const perimeter = cv.arcLength(hull, true);
         let candidate: Point[] | null = null;
@@ -258,20 +435,9 @@ function detectByBackground(cv: OpenCV, source: OpenCV): Point[] | null {
 
         const ordered = orderCorners(candidate);
         if (!plausibleQuad(ordered, w, h)) continue;
-        const fraction = quadArea(ordered) / (w * h);
-        if (fraction < 0.08 || fraction > 0.94) continue;
-        const sideLengths = ordered.map((point, index) => {
-          const next = ordered[(index + 1) % 4];
-          return Math.hypot(next.x - point.x, next.y - point.y);
-        });
-        const oppositeBalance =
-          Math.min(sideLengths[0], sideLengths[2]) / Math.max(sideLengths[0], sideLengths[2]) *
-          Math.min(sideLengths[1], sideLengths[3]) / Math.max(sideLengths[1], sideLengths[3]);
-        const xs = ordered.map((point) => point.x);
-        const ys = ordered.map((point) => point.y);
-        const margin = Math.min(...xs, ...ys, w - 1 - Math.max(...xs), h - 1 - Math.max(...ys));
-        const framePenalty = margin < 0.006 * Math.min(w, h) ? 0.45 : 1;
-        const score = Math.sqrt(fraction) * (0.55 + 0.45 * oppositeBalance) * framePenalty;
+        if (isShadowCandidate(lab, ordered)) continue;
+
+        const score = scoreQuad(lab, ordered);
         if (score > bestScore) {
           bestScore = score;
           best = ordered;
@@ -317,25 +483,24 @@ export function findCorners(cv: OpenCV, source: OpenCV): { corners: Point[]; met
       0, 0, cv.INTER_AREA
     );
   }
+  let lab: OpenCV | undefined;
   try {
+    lab = toLab(cv, small);
     const back = (points: Point[]) => points.map((p) => ({ x: p.x / scale, y: p.y / scale }));
-    const edges = detectByEdges(cv, small);
-    const background = detectByBackground(cv, small);
-    // Compare candidates instead of giving unconditional priority to the first
-    // detector. The background detector is accepted only after geometry checks.
+    const edges = detectByEdges(cv, small, lab);
+    const background = detectByBackground(cv, lab);
+
     if (edges && background) {
-      const edgeArea = quadArea(edges) / (small.cols * small.rows);
-      const bgArea = quadArea(background) / (small.cols * small.rows);
-      const edgeNearFrame = edges.some((p) => p.x < small.cols * 0.008 || p.y < small.rows * 0.008 ||
-        p.x > small.cols * 0.992 || p.y > small.rows * 0.992);
-      if (edgeNearFrame && bgArea > 0.08 && bgArea < 0.88) return { corners: back(background), method: "background" };
-      if (bgArea > edgeArea * 1.18 && bgArea < 0.88) return { corners: back(background), method: "background" };
+      const edgeScore = scoreQuad(lab, edges);
+      const bgScore = scoreQuad(lab, background);
+      if (bgScore > edgeScore * 1.12) return { corners: back(background), method: "background" };
       return { corners: back(edges), method: "edges" };
     }
     if (edges) return { corners: back(edges), method: "edges" };
     if (background) return { corners: back(background), method: "background" };
     return { corners: defaultCorners(source.cols, source.rows), method: "default" };
   } finally {
+    if (lab) lab.delete();
     if (owned) small.delete();
   }
 }

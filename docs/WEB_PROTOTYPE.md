@@ -5,10 +5,10 @@
 - React + TypeScript + Vite application shell.
 - Local image import using a browser object URL; the original file is not overwritten.
 - OpenCV.js runtime loading.
-- Multi-strategy boundary search using two Canny threshold pairs, adaptive Gaussian thresholding and a Lab color-distance mask.
+- Multi-strategy boundary search using text-suppressed Canny edges, raw Canny edges, adaptive Gaussian thresholding, Lab color-distance segmentation (when a distinct non-paper border is visible), and shadow-polarity rejection.
 - Candidate geometry checks and perspective correction.
 - Manual adjustment of the four detected corners.
-- Conservative large-scale luminance normalization and mild sharpening.
+- Morphological paper-background estimation and luminance normalization with ink-preservation safeguards, plus mild sharpening.
 - Original/result preview and PNG export.
 
 ## Run locally
@@ -24,15 +24,15 @@ The OpenCV.js runtime currently loads from the official OpenCV documentation CDN
 
 ## Detection strategy and limitations
 
-E-Scan analyzes a reduced copy of the image. It searches for quadrilaterals using edge contours and a separate background-color segmentation strategy. Background segmentation now evaluates each connected contour independently instead of joining unrelated objects into one convex hull; this reduces the risk of joining a page to a cast shadow, another object or the table edge.
+E-Scan analyzes a reduced copy of the image. It searches for quadrilaterals using edge contours (including a morphological close pass to suppress interior text lines) and a background-color segmentation strategy (skipped when the photo border already appears to be light full-frame paper).
 
-Candidates are filtered using area, side lengths, convexity, corner angles and opposite-side balance. These are deterministic computer-vision heuristics, not a trained model. A table with a color close to the paper, a shadow touching the page edge, clutter, curled pages, low contrast or a cropped document can still cause an incorrect result. Always inspect the four handles and adjust them when necessary. A detected quadrilateral is not yet a measured confidence guarantee.
+Candidates are filtered using area, side lengths, convexity, corner angles, opposite-side balance, and an inside/outside Lab luminance polarity check (`isShadowCandidate`) that rejects cast shadows surrounded by brighter paper. These remain deterministic computer-vision heuristics, not a learned segmentation model. A table with a color close to the paper, cluttered surroundings, curled pages, or heavily cropped edges can still require manual handle adjustment. Evaluating a lightweight local ONNX segmentation model is the planned next step in [ROADMAP.md](ROADMAP.md).
 
 ## Image enhancement
 
-After perspective correction, E-Scan estimates broad illumination variations from the Lab luminance channel and applies a bounded local gain. The gain is deliberately limited to reduce clipping and avoid amplifying very dark areas. A mild unsharp mask is then applied.
+After perspective correction, E-Scan estimates local paper illumination on a downscaled copy of the Lab `L` channel using morphological closing followed by Gaussian smoothing, then normalizes toward the 85th percentile paper target while damping gain on dark ink strokes. A mild unsharp mask is then applied.
 
-This is a conservative first correction, not a guarantee that every cast shadow will disappear. Strong or sharply bounded shadows may remain. Inspect small text, colored stamps, signatures and fine lines; do not discard the original image. Avoid treating a visually brighter page as proof that no information was lost.
+This lifts broad and cast shadows without turning clean white areas gray, while preserving colored stamps and signatures. Strong or hard-edged shadows may still leave subtle artifacts; always keep the original capture intact.
 
 ## Manual validation checklist
 

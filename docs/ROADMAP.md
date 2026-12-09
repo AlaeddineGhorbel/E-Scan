@@ -9,21 +9,20 @@ This roadmap is milestone-based. Dates and estimates will be set after the techn
 - [ ] Create issue labels and milestone plan.
 - [ ] Add CI checks.
 
-## Milestone 1 — Technical proof of concept
-- [ ] Flutter Android camera capture.
+## Milestone 1 — Web Technical Proof of Concept (Phase 1 priority)
 - [x] React Web image import (camera permission flow remains pending).
-- [ ] OpenCV perspective correction on Android.
 - [x] OpenCV.js perspective-correction proof of concept on Web.
-- [ ] Compare outputs on shared test fixtures.
+- [ ] Shadow-robust boundary detection (illumination normalization + local ONNX segmentation evaluation).
+- [ ] Self-hosted OpenCV.js WASM build + Web Worker offloading.
 - [ ] Confirm PDF generation options.
 
-## Milestone 2 — First scanning workflow
-- [ ] Capture/import page.
-- [x] Initial automatic boundary-detection heuristic on Web (quality validation pending).
-- [ ] Manual corner adjustment.
+## Milestone 2 — First Web Scanning Workflow
+- [ ] Capture/import page (camera fallback + gallery).
+- [x] Initial automatic boundary-detection heuristic on Web (shadow & full-frame hardening in progress).
+- [x] Manual corner adjustment.
 - [x] Initial Web perspective correction (quality validation pending).
-- [ ] Original and processed preview.
-- [ ] Save page locally.
+- [x] Original and processed preview.
+- [ ] Save page locally (IndexedDB).
 
 ## Milestone 3 — Document and PDF workflow
 - [ ] Multi-page documents.
@@ -40,14 +39,19 @@ This roadmap is milestone-based. Dates and estimates will be set after the techn
 - [ ] Tesseract proof of concept.
 - [ ] English, French and Arabic benchmark.
 
-## Milestone 5 — Accounts and optional cloud
+## Milestone 5 — Native Android Application (Phase 2 — Kotlin + Jetpack Compose)
+- [ ] CameraX capture with focus, flash and exposure controls.
+- [ ] On-device boundary detection & shadow handling (ML Kit Document Scanner / OpenCV C++).
+- [ ] Local document library (Room + app-private storage) and PDF/OCR parity.
+
+## Milestone 6 — Accounts and optional cloud
 - [ ] Decide whether cloud sync is needed for first release.
 - [ ] Authentication, if enabled.
 - [ ] Private storage and access policies.
 - [ ] Explicit sync controls.
 - [ ] Account/data deletion workflow.
 
-## Milestone 6 — Commercial release
+## Milestone 7 — Commercial release
 - [ ] Free/Premium feature matrix finalized.
 - [ ] Android billing integration.
 - [ ] Compatible Web advertising provider selected.

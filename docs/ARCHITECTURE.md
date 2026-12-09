@@ -3,26 +3,27 @@
 ## 1. Architecture principles
 
 - Local-first: core scanning works without an account or network connection.
-- Deterministic processing: use conventional computer-vision and image-processing algorithms; no AI model or AI API.
+- Deterministic local processing: no generative AI model and no cloud AI API; use OpenCV image-processing algorithms, optionally assisted by lightweight on-device ML segmentation (e.g. ONNX / ML Kit Document Scanner) strictly for boundary detection under shadows and complex backgrounds.
 - Original preservation: never overwrite the source capture.
 - Modular design: keep capture, processing, OCR, PDF, storage and monetization separate.
-- Platform-aware UX: Android camera capabilities and browser camera capabilities are not identical.
+- Platform-aware UX: Web and Android are developed as separated applications tailored to each platform's capabilities.
 
 ## 2. Proposed application structure
 
-### Android
-- Flutter and Dart for the application UI and workflow.
-- Camera integration through a maintained Flutter camera plugin, with native platform integration where required.
-- OpenCV for document detection, geometric correction and image enhancement.
-- A local database and app-private file storage for document metadata and files.
-- PDF generation and conventional OCR through separately replaceable modules.
-
-### Web
-- React and TypeScript for a responsive browser application.
-- OpenCV.js/WebAssembly for supported image-processing operations.
+### Web (Phase 1 priority)
+- React and TypeScript with Vite for a responsive browser application.
+- OpenCV.js/WebAssembly for deterministic perspective warp and image-processing operations (moving heavy work into a Web Worker).
+- Optional lightweight local ONNX Runtime Web segmentation model for shadow-robust document corner detection.
 - Browser camera APIs where available, plus image/PDF import.
 - IndexedDB and browser file APIs for local-first workflows, subject to browser storage limits.
 - A PDF generation and rendering layer selected after a technical proof of concept.
+
+### Android (Phase 2 — native Android only)
+- Kotlin and Jetpack Compose for the application UI and workflow.
+- CameraX integration for live preview, focus, flash and exposure controls.
+- Google ML Kit Document Scanner and/or native OpenCV (C++ via JNI) for real-time boundary detection, geometric correction and image enhancement.
+- Room / SQLite and app-private file storage for document metadata and files.
+- PDF generation and conventional OCR (Tesseract) through separately replaceable modules.
 
 ### Shared logic
 The product should share processing specifications, test images, filter definitions and quality tests across platforms. Do not assume that one compiled binary or one camera implementation will provide identical capabilities on Android and Web.
@@ -90,8 +91,8 @@ Cloud synchronization must be opt-in. Use private buckets, strict authorization 
 ```text
 E-Scan/
 ├── apps/
-│   ├── android/          # Flutter application
-│   └── web/              # React + TypeScript application
+│   ├── web/              # React + TypeScript application (Phase 1 priority)
+│   └── android/          # Native Kotlin + Jetpack Compose application (Phase 2)
 ├── packages/
 │   ├── scan-core-spec/   # Shared processing contracts and fixtures
 │   └── quality-tests/    # Cross-platform benchmark definitions
@@ -105,13 +106,13 @@ E-Scan/
 └── README.md
 ```
 
-This is the intended structure, not an assertion that application code already exists.
+Currently, the Web prototype lives at the repository root while Phase 1 is iterated on; moving to `apps/web/` and `apps/android/` is planned once the Web core stabilizes.
 
-## 9. Technical spikes before committing to implementation
+## 9. Technical spikes before committing to full implementation
 
-1. Verify Flutter + OpenCV integration and supported Android ABIs.
-2. Verify OpenCV.js/WebAssembly performance in target browsers.
-3. Compare Android and Web perspective-correction output on identical fixtures.
-4. Test Tesseract packaging, language data size and Arabic OCR quality.
-5. Compare PDF libraries for image resolution, multipage support and file size.
+1. Evaluate lightweight local ONNX document-segmentation models (WebAssembly/WebGPU) against cast shadows and full-frame pages.
+2. Measure OpenCV.js/WebAssembly Worker performance in mobile and desktop browsers.
+3. Evaluate PDF libraries (`pdf-lib` / `jspdf`) for image resolution, multipage support and file size on Web.
+4. Test Tesseract packaging, language data size and Arabic/French/English OCR quality.
+5. Verify Kotlin + CameraX + ML Kit Document Scanner / OpenCV C++ (JNI) on target Android devices.
 6. Define a benchmark and baseline before optimizing filters.
