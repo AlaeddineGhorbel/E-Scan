@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { findCorners } from "./detect";
 import type { Point } from "./detect";
+import { detectCornersWithModel, warmupCornerModel } from "./modelDetect";
 
 type OpenCV = any;
 
@@ -227,6 +228,7 @@ export default function App() {
     window.addEventListener("opencv-ready", check);
     const timer = window.setInterval(check, 150);
     check();
+    warmupCornerModel();
     return () => {
       window.clearInterval(timer);
       window.removeEventListener("opencv-ready", check);
@@ -276,7 +278,7 @@ export default function App() {
     setBusy(true);
     setMessage(corners ? "Redressement avec vos coins…" : "Recherche des bords du document…");
 
-    window.setTimeout(() => {
+    window.setTimeout(async () => {
       let source: OpenCV | undefined;
       let stage = "Lecture de la photo";
       try {
@@ -287,14 +289,21 @@ export default function App() {
 
         if (!fractions) {
           stage = "Détection des coins";
-          const found = findCorners(cv, source);
-          fractions = found.corners.map((point) => ({ x: point.x / source.cols, y: point.y / source.rows }));
-          setCorners(fractions);
-          if (found.method === "default") {
-            autoWarp = false;
-            notice = "Les bords n’ont pas pu être détectés automatiquement. Placez les 4 points verts sur les coins du document (sur l’image Original), puis appuyez sur « Appliquer les coins ».";
-          } else {
+          const modelCorners = await detectCornersWithModel(image);
+          if (modelCorners) {
+            fractions = modelCorners;
+            setCorners(fractions);
             notice = "Bords détectés. Vérifiez les 4 points verts sur l’image Original ; déplacez-les si besoin puis appuyez sur « Appliquer les coins ».";
+          } else {
+            const found = findCorners(cv, source);
+            fractions = found.corners.map((point) => ({ x: point.x / source.cols, y: point.y / source.rows }));
+            setCorners(fractions);
+            if (found.method === "default") {
+              autoWarp = false;
+              notice = "Les bords n’ont pas pu être détectés automatiquement. Placez les 4 points verts sur les coins du document (sur l’image Original), puis appuyez sur « Appliquer les coins ».";
+            } else {
+              notice = "Bords détectés. Vérifiez les 4 points verts sur l’image Original ; déplacez-les si besoin puis appuyez sur « Appliquer les coins ».";
+            }
           }
         } else {
           notice = "Perspective corrigée avec vos coins. Téléchargez le résultat ou ajustez encore les points.";
@@ -378,7 +387,7 @@ export default function App() {
         <span className="top-note">Prototype de numérisation</span>
       </header>
       <section className="hero">
-        <div className="eyebrow"><span className="pulse" /> TRAITEMENT LOCAL · SANS IA</div>
+        <div className="eyebrow"><span className="pulse" /> TRAITEMENT 100 % LOCAL · SANS CLOUD</div>
         <h1>Vos documents,<br /><em>en toute netteté.</em></h1>
         <p>Importez une photo. E-Scan cherche les bords du document, vous laisse ajuster les 4 coins, puis corrige la perspective directement dans votre navigateur.</p>
         <div className="engine-status"><span className={opencvReady ? "status-dot ready" : "status-dot"} />{opencvReady ? "Moteur OpenCV prêt" : opencvError ? "Moteur indisponible — rechargez la page" : "Chargement du moteur de traitement…"}</div>

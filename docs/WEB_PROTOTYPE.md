@@ -5,7 +5,7 @@
 - React + TypeScript + Vite application shell.
 - Local image import using a browser object URL; the original file is not overwritten.
 - OpenCV.js runtime loading.
-- Multi-strategy boundary search using text-suppressed Canny edges, raw Canny edges, adaptive Gaussian thresholding, Lab color-distance segmentation (when a distinct non-paper border is visible), and shadow-polarity rejection.
+- Local browser corner detection using **DocAligner (`lcnet100`)** via self-hosted **ONNX Runtime Web** (`public/models/` and `public/ort/`), with automatic fallback to deterministic OpenCV heuristics (`detectByEdges`, `detectByBackground`, and shadow-polarity filtering).
 - Candidate geometry checks and perspective correction.
 - Manual adjustment of the four detected corners.
 - Morphological paper-background estimation and luminance normalization with ink-preservation safeguards, plus mild sharpening.
