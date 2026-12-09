@@ -99,12 +99,19 @@ function toLab(cv: OpenCV, source: OpenCV): OpenCV {
   }
 }
 
+type BoundaryMetrics = {
+  isShadow: boolean;
+  interiorCutPenalty: number;
+};
+
 /**
- * Vérifie si un quadrilatère candidat correspond en réalité à une ombre portée
- * sur une feuille claire (intérieur sensiblement plus sombre que l'extérieur sur
- * les bords visibles, sans changement net de chrominance).
+ * Analyse les bandes intérieures et extérieures autour des 4 côtés d'un
+ * quadrilatère candidat pour :
+ * 1) rejeter une ombre portée encadrée sur une feuille claire ;
+ * 2) pénaliser un sous-cadre qui coupe à travers une feuille (papier clair des
+ *    deux côtés d'un bord).
  */
-function isShadowCandidate(lab: OpenCV, ordered: Point[]): boolean {
+function analyzeBoundary(lab: OpenCV, ordered: Point[]): BoundaryMetrics {
   const w = lab.cols;
   const h = lab.rows;
   const data = lab.data as Uint8Array;
@@ -112,7 +119,7 @@ function isShadowCandidate(lab: OpenCV, ordered: Point[]): boolean {
     (sum, point) => ({ x: sum.x + point.x / 4, y: sum.y + point.y / 4 }),
     { x: 0, y: 0 }
   );
-  const offset = Math.max(6, Math.round(0.018 * Math.min(w, h)));
+  const offset = Math.max(6, Math.round(0.02 * Math.min(w, h)));
   const borderMargin = Math.max(4, Math.round(0.012 * Math.min(w, h)));
 
   const insideL: number[] = [];
@@ -123,6 +130,7 @@ function isShadowCandidate(lab: OpenCV, ordered: Point[]): boolean {
   const outsideB: number[] = [];
   let darkerSides = 0;
   let visibleSides = 0;
+  let interiorPaperCuts = 0;
 
   for (let side = 0; side < 4; side += 1) {
     const p1 = ordered[side];
@@ -144,6 +152,10 @@ function isShadowCandidate(lab: OpenCV, ordered: Point[]): boolean {
 
     const sideInL: number[] = [];
     const sideOutL: number[] = [];
+    const sideInA: number[] = [];
+    const sideOutA: number[] = [];
+    const sideInB: number[] = [];
+    const sideOutB: number[] = [];
     const steps = 11;
     for (let s = 1; s < steps; s += 1) {
       const t = s / steps;
@@ -160,6 +172,11 @@ function isShadowCandidate(lab: OpenCV, ordered: Point[]): boolean {
       const op = (oy * w + ox) * 3;
       sideInL.push(data[ip]);
       sideOutL.push(data[op]);
+      sideInA.push(data[ip + 1]);
+      sideOutA.push(data[op + 1]);
+      sideInB.push(data[ip + 2]);
+      sideOutB.push(data[op + 2]);
+
       insideL.push(data[ip]);
       outsideL.push(data[op]);
       insideA.push(data[ip + 1]);
@@ -170,14 +187,28 @@ function isShadowCandidate(lab: OpenCV, ordered: Point[]): boolean {
 
     if (sideInL.length >= 4) {
       visibleSides += 1;
-      // Le 75e percentile ignore les traits de texte noir pour mesurer le papier.
-      if (quantile75(sideInL) + 10 < quantile75(sideOutL)) {
+      const in75 = quantile75(sideInL);
+      const out75 = quantile75(sideOutL);
+      if (in75 + 10 < out75) {
         darkerSides += 1;
+      }
+      // Si l'extérieur immédiat d'un côté est aussi clair que du papier et
+      // que le contraste couleur reste modéré, ce côté coupe probablement la
+      // page en deux (ex. ombre diagonale ou bord de tableau imprimé).
+      const sideChroma = Math.hypot(
+        median(sideInA) - median(sideOutA),
+        median(sideInB) - median(sideOutB)
+      );
+      if (out75 > 135 && in75 > 135 && sideChroma < 16 && Math.abs(in75 - out75) < 55) {
+        interiorPaperCuts += 1;
       }
     }
   }
 
-  if (visibleSides === 0 || insideL.length < 8) return false;
+  if (visibleSides === 0 || insideL.length < 8) {
+    return { isShadow: false, interiorCutPenalty: 1 };
+  }
+
   const inPaperL = quantile75(insideL);
   const outPaperL = quantile75(outsideL);
   const chromaDiff = Math.hypot(
@@ -185,18 +216,23 @@ function isShadowCandidate(lab: OpenCV, ordered: Point[]): boolean {
     median(insideB) - median(outsideB)
   );
 
-  // Une ombre portée est plus sombre à l'intérieur qu'à l'extérieur sur une
-  // surface claire similaire (faible écart chromatique).
-  if (outPaperL > 130 && inPaperL + 12 < outPaperL && chromaDiff < 18 && darkerSides >= Math.ceil(visibleSides / 2)) {
-    return true;
-  }
-  return false;
+  const isShadow =
+    outPaperL > 130 &&
+    inPaperL + 12 < outPaperL &&
+    chromaDiff < 18 &&
+    darkerSides >= Math.ceil(visibleSides / 2);
+
+  const interiorCutPenalty = interiorPaperCuts > 0
+    ? Math.max(0.45, 1 - interiorPaperCuts * 0.25)
+    : 1;
+
+  return { isShadow, interiorCutPenalty };
 }
 
 /**
  * Calcule un score géométrique + contraste papier pour départager les candidats.
  */
-function scoreQuad(lab: OpenCV, ordered: Point[]): number {
+function scoreQuad(lab: OpenCV, ordered: Point[], boundary: BoundaryMetrics): number {
   const w = lab.cols;
   const h = lab.rows;
   const fill = quadArea(ordered) / (w * h);
@@ -208,8 +244,6 @@ function scoreQuad(lab: OpenCV, ordered: Point[]): number {
     (Math.min(sides[0], sides[2]) / Math.max(sides[0], sides[2])) *
     (Math.min(sides[1], sides[3]) / Math.max(sides[1], sides[3]));
 
-  // Évite seulement le cadre exact 0..w / 0..h de l'image entière lorsque tous
-  // les bords collent littéralement aux limites de la photo.
   const xs = ordered.map((point) => point.x);
   const ys = ordered.map((point) => point.y);
   const touchingEdges =
@@ -220,8 +254,6 @@ function scoreQuad(lab: OpenCV, ordered: Point[]): number {
   if (touchingEdges === 4 && fill > 0.965) return 0;
   const edgePenalty = touchingEdges >= 3 ? 0.85 : 1;
 
-  // Bonus modéré lorsque le contour sépare un document plus clair d'un fond
-  // plus sombre (typique d'une feuille sur bureau/table).
   const data = lab.data as Uint8Array;
   const borderSampleL: number[] = [];
   const centerSampleL: number[] = [];
@@ -245,18 +277,22 @@ function scoreQuad(lab: OpenCV, ordered: Point[]): number {
   const contrastBonus =
     quantile75(centerSampleL) > median(borderSampleL) + 12 ? 1.15 : 1;
 
-  return Math.sqrt(fill) * (0.6 + 0.4 * balance) * edgePenalty * contrastBonus;
+  return Math.sqrt(fill) *
+    (0.6 + 0.4 * balance) *
+    edgePenalty *
+    contrastBonus *
+    boundary.interiorCutPenalty;
 }
 
 /**
- * Stratégie 1 : bords nets (Canny avec fermeture préalable du texte pour
- * préserver le contour externe de la feuille, et seuillage adaptatif).
+ * Stratégie 1 : bords nets (Canny avec fermeture préalable du texte et
+ * fermeture des petits écarts sur le contour externe).
  */
 function detectByEdges(cv: OpenCV, source: OpenCV, lab: OpenCV): Point[] | null {
   let gray: OpenCV | undefined;
   let blurred: OpenCV | undefined;
   let textSuppressed: OpenCV | undefined;
-  let smallKernel: OpenCV | undefined;
+  let edgeCloseKernel: OpenCV | undefined;
   let textKernel: OpenCV | undefined;
   let bestCorners: Point[] | null = null;
   let bestScore = 0;
@@ -266,19 +302,17 @@ function detectByEdges(cv: OpenCV, source: OpenCV, lab: OpenCV): Point[] | null 
     gray = new cv.Mat();
     blurred = new cv.Mat();
     textSuppressed = new cv.Mat();
-    smallKernel = cv.Mat.ones(3, 3, cv.CV_8U);
-    const closeSize = odd(Math.min(source.cols, source.rows) * 0.012);
+    edgeCloseKernel = cv.Mat.ones(5, 5, cv.CV_8U);
+    const closeSize = odd(Math.min(source.cols, source.rows) * 0.014);
     textKernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(closeSize, closeSize));
 
     cv.cvtColor(source, gray, cv.COLOR_RGBA2GRAY);
     cv.GaussianBlur(gray, blurred, new cv.Size(5, 5), 0);
-    // Efface les lignes de texte/tampons à l'intérieur de la feuille tout en
-    // conservant le bord net entre la feuille claire et son support.
     cv.morphologyEx(blurred, textSuppressed, cv.MORPH_CLOSE, textKernel);
 
     const strategies: Array<(output: OpenCV) => void> = [
-      (output) => cv.Canny(textSuppressed, output, 45, 130),
-      (output) => cv.Canny(textSuppressed, output, 75, 190),
+      (output) => cv.Canny(textSuppressed, output, 40, 120),
+      (output) => cv.Canny(textSuppressed, output, 70, 180),
       (output) => cv.Canny(blurred, output, 45, 135),
       (output) => {
         const limit = Math.max(3, Math.min(31, Math.min(source.cols, source.rows) - (Math.min(source.cols, source.rows) % 2 === 0 ? 1 : 0)));
@@ -298,7 +332,7 @@ function detectByEdges(cv: OpenCV, source: OpenCV, lab: OpenCV): Point[] | null 
       temporary.push(mask, closed, contours, hierarchy);
 
       makeMask(mask);
-      cv.morphologyEx(mask, closed, cv.MORPH_CLOSE, smallKernel);
+      cv.morphologyEx(mask, closed, cv.MORPH_CLOSE, edgeCloseKernel);
       cv.findContours(closed, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
 
       for (let i = 0; i < contours.size(); i += 1) {
@@ -320,9 +354,11 @@ function detectByEdges(cv: OpenCV, source: OpenCV, lab: OpenCV): Point[] | null 
           const ordered = orderCorners(points);
           const unique = new Set(ordered.map((point) => `${point.x},${point.y}`));
           if (unique.size !== 4 || !plausibleQuad(ordered, source.cols, source.rows)) continue;
-          if (isShadowCandidate(lab, ordered)) continue;
 
-          const score = scoreQuad(lab, ordered);
+          const boundary = analyzeBoundary(lab, ordered);
+          if (boundary.isShadow) continue;
+
+          const score = scoreQuad(lab, ordered, boundary);
           if (score > bestScore) {
             bestScore = score;
             bestCorners = ordered;
@@ -336,16 +372,17 @@ function detectByEdges(cv: OpenCV, source: OpenCV, lab: OpenCV): Point[] | null 
     return bestCorners;
   } finally {
     temporary.forEach((mat) => { try { mat.delete(); } catch { /* déjà libéré */ } });
-    [gray, blurred, textSuppressed, smallKernel, textKernel].forEach((mat) => {
+    [gray, blurred, textSuppressed, edgeCloseKernel, textKernel].forEach((mat) => {
       if (mat) { try { mat.delete(); } catch { /* déjà libéré */ } }
     });
   }
 }
 
 /**
- * Stratégie 2 : sépare la feuille du fond via la couleur Lab de la bordure
- * (uniquement si la bordure ressemble réellement à un fond distinct et non à
- * du papier plein cadre), avec filtrage strict des ombres portées.
+ * Stratégie 2 : sépare la feuille du fond via la couleur Lab de la bordure.
+ * Teste à la fois une distance compressée (`sqrt`, qui évite qu'une ombre sur
+ * la feuille ne scinde le document lors du seuillage d'Otsu) et une distance
+ * linéaire pour les fonds à faible contraste.
  */
 function detectByBackground(cv: OpenCV, lab: OpenCV): Point[] | null {
   const owned: OpenCV[] = [];
@@ -381,70 +418,79 @@ function detectByBackground(cv: OpenCV, lab: OpenCV): Point[] | null {
       return null;
     }
 
-    const distance = keep(new cv.Mat(h, w, cv.CV_8UC1));
-    const out = distance.data as Uint8Array;
+    const compressedDist = keep(new cv.Mat(h, w, cv.CV_8UC1));
+    const linearDist = keep(new cv.Mat(h, w, cv.CV_8UC1));
+    const outCompressed = compressedDist.data as Uint8Array;
+    const outLinear = linearDist.data as Uint8Array;
     for (let i = 0, p = 0; i < w * h; i += 1, p += 3) {
       const dl = (data[p] - background[0]) * 0.7;
       const da = data[p + 1] - background[1];
       const db = (data[p + 2] - background[2]) * 1.22;
-      out[i] = Math.min(255, Math.sqrt(dl * dl + da * da + db * db) * 4);
+      const dist = Math.sqrt(dl * dl + da * da + db * db);
+      outCompressed[i] = Math.min(255, Math.round(Math.sqrt(dist) * 24));
+      outLinear[i] = Math.min(255, Math.round(dist * 4));
     }
 
-    const mask = keep(new cv.Mat());
-    cv.threshold(distance, mask, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
     const small = Math.min(w, h);
     const closeKernel = keep(cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(odd(0.045 * small), odd(0.045 * small))));
     const openKernel = keep(cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(odd(0.018 * small), odd(0.018 * small))));
-    const cleaned = keep(new cv.Mat());
-    cv.morphologyEx(mask, cleaned, cv.MORPH_CLOSE, closeKernel);
-    cv.morphologyEx(cleaned, cleaned, cv.MORPH_OPEN, openKernel);
-
-    const contours = keep(new cv.MatVector());
-    const hierarchy = keep(new cv.Mat());
-    cv.findContours(cleaned, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
 
     let best: Point[] | null = null;
     let bestScore = 0;
-    for (let i = 0; i < contours.size(); i += 1) {
-      const contour = contours.get(i);
-      const hull = new cv.Mat();
-      try {
-        const contourArea = Math.abs(cv.contourArea(contour));
-        if (contourArea < 0.05 * w * h || contourArea > 0.985 * w * h) continue;
-        cv.convexHull(contour, hull, false, true);
-        const perimeter = cv.arcLength(hull, true);
-        let candidate: Point[] | null = null;
-        for (let eps = 0.008; eps <= 0.075 && !candidate; eps += 0.004) {
-          const approx = new cv.Mat();
-          try {
-            cv.approxPolyDP(hull, approx, eps * perimeter, true);
-            if (approx.rows === 4 && cv.isContourConvex(approx)) {
-              candidate = Array.from({ length: 4 }, (_, index) => ({
-                x: approx.intAt(index, 0),
-                y: approx.intAt(index, 1)
-              }));
+
+    for (const distanceMap of [compressedDist, linearDist]) {
+      const mask = keep(new cv.Mat());
+      cv.threshold(distanceMap, mask, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
+      const cleaned = keep(new cv.Mat());
+      cv.morphologyEx(mask, cleaned, cv.MORPH_CLOSE, closeKernel);
+      cv.morphologyEx(cleaned, cleaned, cv.MORPH_OPEN, openKernel);
+
+      const contours = keep(new cv.MatVector());
+      const hierarchy = keep(new cv.Mat());
+      cv.findContours(cleaned, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+
+      for (let i = 0; i < contours.size(); i += 1) {
+        const contour = contours.get(i);
+        const hull = new cv.Mat();
+        try {
+          const contourArea = Math.abs(cv.contourArea(contour));
+          if (contourArea < 0.05 * w * h || contourArea > 0.985 * w * h) continue;
+          cv.convexHull(contour, hull, false, true);
+          const perimeter = cv.arcLength(hull, true);
+          let candidate: Point[] | null = null;
+          for (let eps = 0.008; eps <= 0.075 && !candidate; eps += 0.004) {
+            const approx = new cv.Mat();
+            try {
+              cv.approxPolyDP(hull, approx, eps * perimeter, true);
+              if (approx.rows === 4 && cv.isContourConvex(approx)) {
+                candidate = Array.from({ length: 4 }, (_, index) => ({
+                  x: approx.intAt(index, 0),
+                  y: approx.intAt(index, 1)
+                }));
+              }
+            } finally {
+              approx.delete();
             }
-          } finally {
-            approx.delete();
           }
-        }
-        if (!candidate) {
-          const rect = cv.minAreaRect(hull);
-          candidate = (cv.RotatedRect.points(rect) as Point[]).map((point) => ({ x: point.x, y: point.y }));
-        }
+          if (!candidate) {
+            const rect = cv.minAreaRect(hull);
+            candidate = (cv.RotatedRect.points(rect) as Point[]).map((point) => ({ x: point.x, y: point.y }));
+          }
 
-        const ordered = orderCorners(candidate);
-        if (!plausibleQuad(ordered, w, h)) continue;
-        if (isShadowCandidate(lab, ordered)) continue;
+          const ordered = orderCorners(candidate);
+          if (!plausibleQuad(ordered, w, h)) continue;
+          const boundary = analyzeBoundary(lab, ordered);
+          if (boundary.isShadow) continue;
 
-        const score = scoreQuad(lab, ordered);
-        if (score > bestScore) {
-          bestScore = score;
-          best = ordered;
+          const score = scoreQuad(lab, ordered, boundary);
+          if (score > bestScore) {
+            bestScore = score;
+            best = ordered;
+          }
+        } finally {
+          hull.delete();
+          contour.delete();
         }
-      } finally {
-        hull.delete();
-        contour.delete();
       }
     }
     return best;
@@ -491,9 +537,9 @@ export function findCorners(cv: OpenCV, source: OpenCV): { corners: Point[]; met
     const background = detectByBackground(cv, lab);
 
     if (edges && background) {
-      const edgeScore = scoreQuad(lab, edges);
-      const bgScore = scoreQuad(lab, background);
-      if (bgScore > edgeScore * 1.12) return { corners: back(background), method: "background" };
+      const edgeScore = scoreQuad(lab, edges, analyzeBoundary(lab, edges));
+      const bgScore = scoreQuad(lab, background, analyzeBoundary(lab, background));
+      if (bgScore > edgeScore * 1.05) return { corners: back(background), method: "background" };
       return { corners: back(edges), method: "edges" };
     }
     if (edges) return { corners: back(edges), method: "edges" };
